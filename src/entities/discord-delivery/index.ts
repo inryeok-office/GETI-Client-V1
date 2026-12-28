@@ -3,6 +3,7 @@ export {
   useDiscordChannelsQuery,
   useDiscordDeliveryDetailQuery,
   useDiscordDeliveryListQuery,
+  usePendingDiscordRetries,
   useRetryDiscordDeliveryMutation,
   useSendDiscordDeliveryMutation,
 } from './api/useDiscordDeliveryQueries';

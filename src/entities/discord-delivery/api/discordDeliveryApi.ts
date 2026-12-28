@@ -97,7 +97,7 @@ export type SendDiscordDeliveryParams = RetryDiscordDeliveryParams;
  * `POST /admin/jobs/{jobId}/discord/send` · `POST /admin/programs/{programId}/discord/send` —
  * PUBLISHED 대상에 아직 첫 Discord CREATE Delivery가 없을 때만 수동으로 enqueue한다(GETI-Server-V1
  * PR #341). 이미 Delivery가 있으면(성공·실패·대기 불문) 409 `DISCORD_DELIVERY_MANUAL_SEND_NOT_ALLOWED`로
- * 거절되므로, 호출부는 `canRetry`가 false인 항목(=아직 Delivery 없음)에서만 호출해야 한다.
+ * 거절된다. `canRetry`는 재시도 가능 여부일 뿐이라 false여도 Delivery가 없다는 뜻이 아니다.
  */
 export async function sendDiscordDelivery({
   targetType,

@@ -7,7 +7,6 @@ import type {
   DiscordChannel,
   DiscordDelivery,
   DiscordDeliveryListResponse,
-  RetryDiscordDeliveryParams,
 } from '@/entities/discord-delivery';
 
 import { AdminDiscordPostPage } from './AdminDiscordPostPage';
@@ -17,14 +16,16 @@ const {
   mockUseDiscordDeliveryDetailQuery,
   mockUseDiscordChannelsQuery,
   mockUseRetryDiscordDeliveryMutation,
-  mockMutate,
+  mockUsePendingDiscordRetries,
+  mockMutateAsync,
   mockRouterReplace,
 } = vi.hoisted(() => ({
   mockUseDiscordDeliveryListQuery: vi.fn(),
   mockUseDiscordDeliveryDetailQuery: vi.fn(),
   mockUseDiscordChannelsQuery: vi.fn(),
   mockUseRetryDiscordDeliveryMutation: vi.fn(),
-  mockMutate: vi.fn(),
+  mockUsePendingDiscordRetries: vi.fn(),
+  mockMutateAsync: vi.fn(),
   mockRouterReplace: vi.fn(),
 }));
 
@@ -38,6 +39,7 @@ vi.mock('@/entities/discord-delivery', async () => {
     useDiscordDeliveryDetailQuery: mockUseDiscordDeliveryDetailQuery,
     useDiscordChannelsQuery: mockUseDiscordChannelsQuery,
     useRetryDiscordDeliveryMutation: mockUseRetryDiscordDeliveryMutation,
+    usePendingDiscordRetries: mockUsePendingDiscordRetries,
   };
 });
 
@@ -99,20 +101,6 @@ function detailResult(
   };
 }
 
-interface RetryMutationResult {
-  mutate: typeof mockMutate;
-  isPending: boolean;
-  variables: RetryDiscordDeliveryParams | undefined;
-}
-
-function retryMutationResult(overrides: Partial<RetryMutationResult> = {}): RetryMutationResult {
-  return { ...idleRetryMutation(), ...overrides };
-}
-
-function idleRetryMutation(): RetryMutationResult {
-  return { mutate: mockMutate, isPending: false, variables: undefined };
-}
-
 const JOB_DELIVERY: DiscordDelivery = {
   deliveryId: 1,
   targetType: 'JOB',
@@ -162,7 +150,7 @@ const STALE_FAILED_DELIVERY: DiscordDelivery = {
 
 /**
  * DELIVERED(전송 성공) + canRetry false. 이 화면의 모든 항목은 이미 Delivery가 있어 신규
- * 발송 API는 항상 409로 거절된다(PR #249 리뷰 반영) — 그래서 DELIVERED도 재시도/전송 버튼을
+ * 발송 API는 항상 409로 거절된다 — 그래서 DELIVERED도 재시도/전송 버튼을
  * 아예 보여주지 않는 것이 맞다.
  */
 const DELIVERED_JOB_DELIVERY: DiscordDelivery = {
@@ -178,7 +166,9 @@ beforeEach(() => {
   mockUseDiscordDeliveryListQuery.mockReturnValue(listResult());
   mockUseDiscordDeliveryDetailQuery.mockReturnValue(detailResult());
   mockUseDiscordChannelsQuery.mockReturnValue(channelsResult());
-  mockUseRetryDiscordDeliveryMutation.mockReturnValue(retryMutationResult());
+  mockUseRetryDiscordDeliveryMutation.mockReturnValue({ mutateAsync: mockMutateAsync });
+  mockUsePendingDiscordRetries.mockReturnValue([]);
+  mockMutateAsync.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -416,10 +406,7 @@ describe('AdminDiscordPostPage', () => {
     render(<AdminDiscordPostPage />);
     fireEvent.click(screen.getByRole('button', { name: '재시도' }));
 
-    expect(mockMutate).toHaveBeenCalledWith(
-      { targetType: 'JOB', targetId: 10 },
-      expect.objectContaining({ onSuccess: expect.any(Function), onError: expect.any(Function) }),
-    );
+    expect(mockMutateAsync).toHaveBeenCalledWith({ targetType: 'JOB', targetId: 10 });
   });
 
   it('다른 항목이 재시도 중이면 모든 재시도 버튼을 비활성화하고, 그 항목만 "재시도 중…"을 보여준다', () => {
@@ -432,9 +419,7 @@ describe('AdminDiscordPostPage', () => {
         },
       }),
     );
-    mockUseRetryDiscordDeliveryMutation.mockReturnValue(
-      retryMutationResult({ isPending: true, variables: { targetType: 'JOB', targetId: 10 } }),
-    );
+    mockUsePendingDiscordRetries.mockReturnValue([{ targetType: 'JOB', targetId: 10 }]);
 
     render(<AdminDiscordPostPage />);
 
@@ -450,9 +435,7 @@ describe('AdminDiscordPostPage', () => {
         data: { ...emptyListResult().data, content: [JOB_DELIVERY], totalElements: 1 },
       }),
     );
-    mockUseRetryDiscordDeliveryMutation.mockReturnValue(
-      retryMutationResult({ isPending: true, variables: { targetType: 'PROGRAM', targetId: 40 } }),
-    );
+    mockUsePendingDiscordRetries.mockReturnValue([{ targetType: 'PROGRAM', targetId: 40 }]);
 
     render(<AdminDiscordPostPage detailId="1" />);
 

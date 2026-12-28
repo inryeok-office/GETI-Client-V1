@@ -10,6 +10,7 @@ import {
   discordDeliveryKeys,
   useDiscordChannelsQuery,
   useDiscordDeliveryListQuery,
+  usePendingDiscordRetries,
   useRetryDiscordDeliveryMutation,
 } from './useDiscordDeliveryQueries';
 import type { DiscordChannel, DiscordDeliveryListResponse } from '../model/types';
@@ -128,5 +129,27 @@ describe('useRetryDiscordDeliveryMutation', () => {
       { url: '/api/v1/admin/jobs/10/discord/retry', method: 'post', params: undefined },
     ]);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: discordDeliveryKeys.all });
+  });
+});
+
+describe('usePendingDiscordRetries', () => {
+  it('겹친 재시도를 모두, 요청한 컴포넌트가 사라진 뒤에도 알려준다', async () => {
+    const originalAdapter = api.defaults.adapter;
+    api.defaults.adapter = () => new Promise<AxiosResponse>(() => {});
+    const wrapper = createWrapper(new QueryClient());
+    const requester = renderHook(() => useRetryDiscordDeliveryMutation(), { wrapper });
+
+    requester.result.current.mutate({ targetType: 'JOB', targetId: 10 });
+    requester.result.current.mutate({ targetType: 'PROGRAM', targetId: 40 });
+    requester.unmount();
+    const remounted = renderHook(() => usePendingDiscordRetries(), { wrapper });
+
+    await waitFor(() =>
+      expect(remounted.result.current).toEqual([
+        { targetType: 'JOB', targetId: 10 },
+        { targetType: 'PROGRAM', targetId: 40 },
+      ]),
+    );
+    api.defaults.adapter = originalAdapter;
   });
 });

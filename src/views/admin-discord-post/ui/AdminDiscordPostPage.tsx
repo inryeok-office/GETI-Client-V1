@@ -12,6 +12,7 @@ import {
   useDiscordChannelsQuery,
   useDiscordDeliveryDetailQuery,
   useDiscordDeliveryListQuery,
+  usePendingDiscordRetries,
   useRetryDiscordDeliveryMutation,
   type DiscordDelivery,
   type DiscordDeliveryTargetType,
@@ -99,38 +100,18 @@ function isDiscordActionTargetType(
   return targetType === 'JOB' || targetType === 'PROGRAM';
 }
 
-/**
- * 액션 실패 시 에러 토스트 문구를 만든다. 서버 코드별 문구 → 403 권한 문구 → 기본 문구 순으로
- * 찾는다(inryeok-office/GETI-Client-V1#249 리뷰 반영). 지금은 재시도만 쓰지만, "Discord 전송"
- * 트리거가 (아래 참고) 제대로 된 화면에 다시 생기면 그 에러 문구도 같은 헬퍼로 만들 것이다.
- */
-function buildActionErrorMessage(
-  error: unknown,
-  {
-    codeMessages,
-    permissionMessage,
-    fallbackMessage,
-  }: { codeMessages: Record<string, string>; permissionMessage: string; fallbackMessage: string },
-): string {
+function getRetryErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    const codeMessage = error.code ? codeMessages[error.code] : undefined;
-    if (codeMessage) return codeMessage;
-    if (error.status === 403) return permissionMessage;
+    if (error.code === 'DISCORD_DELIVERY_RETRY_LIMIT_EXCEEDED') {
+      return '수동 재시도 횟수를 모두 사용했습니다.';
+    }
+    if (error.code === 'DISCORD_DELIVERY_NOT_RETRYABLE') {
+      return '이미 처리되었거나 최신 전달이 아니라 재시도할 수 없습니다. 새로고침 후 다시 확인해 주세요.';
+    }
+    if (error.status === 403) return '재시도할 권한이 없습니다.';
   }
 
-  return fallbackMessage;
-}
-
-function getRetryErrorMessage(error: unknown): string {
-  return buildActionErrorMessage(error, {
-    codeMessages: {
-      DISCORD_DELIVERY_RETRY_LIMIT_EXCEEDED: '수동 재시도 횟수를 모두 사용했습니다.',
-      DISCORD_DELIVERY_NOT_RETRYABLE:
-        '이미 처리되었거나 최신 전달이 아니라 재시도할 수 없습니다. 새로고침 후 다시 확인해 주세요.',
-    },
-    permissionMessage: '재시도할 권한이 없습니다.',
-    fallbackMessage: '재시도에 실패했습니다. 잠시 후 다시 시도해 주세요.',
-  });
+  return '재시도에 실패했습니다. 잠시 후 다시 시도해 주세요.';
 }
 
 interface AdminDiscordPostPageProps {
@@ -162,29 +143,12 @@ interface AdminDiscordPostPageProps {
  * 조건을 복원한다.
  *
  * 재시도는 `canRetry`가 true인 항목에서만 노출한다. `JOB`/`PROGRAM`만 재시도 Endpoint가 있어
- * 대상 종류별로 다른 경로를 호출하고, `INQUIRY`는 버튼 자체를 보여주지 않는다. Mutation
- * 인스턴스를 화면 전체에서 하나만 쓰고 `isPending` 동안 모든 재시도 버튼을 비활성화한다 —
- * 행마다 로컬 상태로 관리하면 A를 재시도하는 중 B를 눌러 두 요청이 동시에 나갈 수 있고,
- * 이후 콜백 순서가 어긋나 A 버튼이 요청 중인데도 다시 활성화될 수 있었다(PR #142 코드리뷰
- * 반영). `retryMutation.variables`로 지금 재시도 중인 항목만 "재시도 중…" 문구를 보여준다.
+ * 대상 종류별로 다른 경로를 호출하고, `INQUIRY`는 버튼 자체를 보여주지 않는다. 진행 중인 재시도는
+ * 상세 Route 이동으로 다시 마운트돼도 유지되도록 `usePendingDiscordRetries`로 읽는다. 목록은 하나라도
+ * 진행 중이면 모든 재시도 버튼을 막고(PR #142), 상세 패널은 그 항목이 진행 중일 때만 막는다.
  *
- * 상세 패널 하단에는 `canRetry`가 true(=FAILED, 재시도 가능)인 항목에서만 기존 "다시 전송"
- * (재시도 API)을 보여준다. `isRetryingDelivery`(variables가 지금 이 `detail`과 일치하는지)로만
- * 비활성화한다 — 목록의 재시도 버튼과 달리 여기서는 Mutation의 `isPending`을 그대로 쓰면 안
- * 된다: 상세 패널은 `/admin/discord-posts/[deliveryId]` Route라 A 항목에서 재시도를 누른 뒤
- * 응답이 오기 전에 B 항목 상세로 이동하면(같은 Client Component 인스턴스가 유지된 채 `detailId`만
- * 바뀜) 전역 `isPending`은 여전히 true라 B의 버튼이 "왜 비활성인지" 알 수 없는 채로 잠겨 있었다
- * (PR #249 리뷰 반영).
- *
- * Issue #248은 원래 이 자리에 "Discord 전송"(신규 발송, `POST .../discord/send`,
- * GETI-Server-V1 PR #341) 버튼도 `canRetry`가 false일 때 보여주도록 요청했지만 **뺐다**: 그
- * API는 대상에 Delivery가 하나도 없을 때만 성공하는데, 이 화면은 `GET /admin/discord-deliveries`
- * 목록에서 상세를 여는 구조라 여기 뜨는 모든 항목은 이미 Delivery가 있다(성공·대기·실패 불문).
- * 즉 이 화면 안에서는 그 버튼이 성공할 수 있는 경우가 구조적으로 존재하지 않는다(PR #249 리뷰
- * 재지적 — `status === 'DELIVERED'`로 좁혀도 DELIVERED 자체가 이미 Delivery 있음을 뜻해 해결이
- * 안 됨). `entities/discord-delivery`의 `sendDiscordDelivery`/`useSendDiscordDeliveryMutation`은
- * 그대로 남겨뒀다 — Delivery 유무와 상관없이 대상을 나열하는 새 API가 생기면(백엔드에 요청 중)
- * 그 화면에서 재사용할 것이다.
+ * 상세 패널에 신규 발송(`POST .../discord/send`) 버튼은 두지 않는다. 그 API는 Delivery가 없는
+ * 대상에만 성공하는데, 이 화면의 항목은 모두 Delivery가 있다(Issue #248 댓글).
  *
  * `messageBody`는 서버가 제공하지 않고(전송 당시 Payload 미저장 + 개인정보 최소화 정책),
  * 기존 `messageTitle`은 `targetName`으로 대체됐다. "채널"은 서버 채널 Registry의 표시 이름
@@ -244,6 +208,7 @@ export function AdminDiscordPostPage({
     channelId: channelFilter || undefined,
   });
   const retryMutation = useRetryDiscordDeliveryMutation();
+  const pendingRetries = usePendingDiscordRetries();
 
   /** page·필터가 바뀔 때마다 URL 쿼리스트링을 갱신한다 — 새로고침·상세 이동 후에도 유지된다. */
   const listQueryString = buildListQueryString(page, targetTypeFilter, channelFilter);
@@ -338,20 +303,18 @@ export function AdminDiscordPostPage({
   function handleRetry(delivery: DiscordDelivery) {
     if (!isDiscordActionTargetType(delivery.targetType)) return;
 
-    retryMutation.mutate(
-      { targetType: delivery.targetType, targetId: delivery.targetId },
-      {
-        onSuccess: () => showToast({ tone: 'success', message: '재시도를 요청했습니다.' }),
-        onError: (error) => showToast({ tone: 'error', message: getRetryErrorMessage(error) }),
-      },
-    );
+    // mutate()의 콜백은 언마운트되거나 다음 호출이 생기면 실행되지 않아 토스트가 사라진다.
+    retryMutation
+      .mutateAsync({ targetType: delivery.targetType, targetId: delivery.targetId })
+      .then(
+        () => showToast({ tone: 'success', message: '재시도를 요청했습니다.' }),
+        (error) => showToast({ tone: 'error', message: getRetryErrorMessage(error) }),
+      );
   }
 
   function isRetryingDelivery(delivery: DiscordDelivery) {
-    return (
-      retryMutation.isPending &&
-      retryMutation.variables?.targetType === delivery.targetType &&
-      retryMutation.variables?.targetId === delivery.targetId
+    return pendingRetries.some(
+      (retry) => retry.targetType === delivery.targetType && retry.targetId === delivery.targetId,
     );
   }
 
@@ -602,7 +565,7 @@ export function AdminDiscordPostPage({
                                 {'  ·  '}
                                 <button
                                   type="button"
-                                  disabled={retryMutation.isPending}
+                                  disabled={pendingRetries.length > 0}
                                   onClick={() => handleRetry(delivery)}
                                   className="disabled:cursor-not-allowed disabled:opacity-50"
                                 >
