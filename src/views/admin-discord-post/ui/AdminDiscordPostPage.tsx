@@ -12,6 +12,7 @@ import {
   useDiscordChannelsQuery,
   useDiscordDeliveryDetailQuery,
   useDiscordDeliveryListQuery,
+  usePendingDiscordRetries,
   useRetryDiscordDeliveryMutation,
   type DiscordDelivery,
   type DiscordDeliveryTargetType,
@@ -92,8 +93,8 @@ const TABLE_COLUMNS = [
   { label: '관리', widthClass: 'w-[250px]' },
 ];
 
-/** JOB/PROGRAM만 수동 재시도 Endpoint가 있다(`entities/discord-delivery` 참고). */
-function isRetryableTargetType(
+/** JOB/PROGRAM만 수동 재시도·전송 Endpoint가 있다(`entities/discord-delivery` 참고). */
+function isDiscordActionTargetType(
   targetType: DiscordDelivery['targetType'],
 ): targetType is RetryableDiscordDeliveryTargetType {
   return targetType === 'JOB' || targetType === 'PROGRAM';
@@ -142,11 +143,12 @@ interface AdminDiscordPostPageProps {
  * 조건을 복원한다.
  *
  * 재시도는 `canRetry`가 true인 항목에서만 노출한다. `JOB`/`PROGRAM`만 재시도 Endpoint가 있어
- * 대상 종류별로 다른 경로를 호출하고, `INQUIRY`는 버튼 자체를 보여주지 않는다. Mutation
- * 인스턴스를 화면 전체에서 하나만 쓰고 `isPending` 동안 모든 재시도 버튼을 비활성화한다 —
- * 행마다 로컬 상태로 관리하면 A를 재시도하는 중 B를 눌러 두 요청이 동시에 나갈 수 있고,
- * 이후 콜백 순서가 어긋나 A 버튼이 요청 중인데도 다시 활성화될 수 있었다(PR #142 코드리뷰
- * 반영). `retryMutation.variables`로 지금 재시도 중인 항목만 "재시도 중…" 문구를 보여준다.
+ * 대상 종류별로 다른 경로를 호출하고, `INQUIRY`는 버튼 자체를 보여주지 않는다. 진행 중인 재시도는
+ * 상세 Route 이동으로 다시 마운트돼도 유지되도록 `usePendingDiscordRetries`로 읽는다. 목록은 하나라도
+ * 진행 중이면 모든 재시도 버튼을 막고(PR #142), 상세 패널은 그 항목이 진행 중일 때만 막는다.
+ *
+ * 상세 패널에 신규 발송(`POST .../discord/send`) 버튼은 두지 않는다. 그 API는 Delivery가 없는
+ * 대상에만 성공하는데, 이 화면의 항목은 모두 Delivery가 있다(Issue #248 댓글).
  *
  * `messageBody`는 서버가 제공하지 않고(전송 당시 Payload 미저장 + 개인정보 최소화 정책),
  * 기존 `messageTitle`은 `targetName`으로 대체됐다. "채널"은 서버 채널 Registry의 표시 이름
@@ -206,6 +208,7 @@ export function AdminDiscordPostPage({
     channelId: channelFilter || undefined,
   });
   const retryMutation = useRetryDiscordDeliveryMutation();
+  const pendingRetries = usePendingDiscordRetries();
 
   /** page·필터가 바뀔 때마다 URL 쿼리스트링을 갱신한다 — 새로고침·상세 이동 후에도 유지된다. */
   const listQueryString = buildListQueryString(page, targetTypeFilter, channelFilter);
@@ -298,22 +301,20 @@ export function AdminDiscordPostPage({
         : (selectedChannelLabel ?? '채널');
 
   function handleRetry(delivery: DiscordDelivery) {
-    if (!isRetryableTargetType(delivery.targetType)) return;
+    if (!isDiscordActionTargetType(delivery.targetType)) return;
 
-    retryMutation.mutate(
-      { targetType: delivery.targetType, targetId: delivery.targetId },
-      {
-        onSuccess: () => showToast({ tone: 'success', message: '재시도를 요청했습니다.' }),
-        onError: (error) => showToast({ tone: 'error', message: getRetryErrorMessage(error) }),
-      },
-    );
+    // mutate()의 콜백은 언마운트되거나 다음 호출이 생기면 실행되지 않아 토스트가 사라진다.
+    retryMutation
+      .mutateAsync({ targetType: delivery.targetType, targetId: delivery.targetId })
+      .then(
+        () => showToast({ tone: 'success', message: '재시도를 요청했습니다.' }),
+        (error) => showToast({ tone: 'error', message: getRetryErrorMessage(error) }),
+      );
   }
 
   function isRetryingDelivery(delivery: DiscordDelivery) {
-    return (
-      retryMutation.isPending &&
-      retryMutation.variables?.targetType === delivery.targetType &&
-      retryMutation.variables?.targetId === delivery.targetId
+    return pendingRetries.some(
+      (retry) => retry.targetType === delivery.targetType && retry.targetId === delivery.targetId,
     );
   }
 
@@ -459,16 +460,6 @@ export function AdminDiscordPostPage({
                 </button>
               ))}
             </div>
-
-            {/* 신규 게시를 수동으로 트리거하는 API가 없다 — Discord 전달은 공고 · 프로그램 · 문의
-                이벤트에서 자동 생성된다. */}
-            <button
-              type="button"
-              disabled
-              className="flex h-[56px] items-center justify-center rounded-[8px] bg-[#17627a] px-[32px] py-[16px] text-[14px] font-medium tracking-[-0.14px] text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Discord 전송
-            </button>
           </div>
         </div>
 
@@ -526,7 +517,7 @@ export function AdminDiscordPostPage({
                   </div>
                   {deliveries.map((delivery) => {
                     const canShowRetryButton =
-                      delivery.canRetry && isRetryableTargetType(delivery.targetType);
+                      delivery.canRetry && isDiscordActionTargetType(delivery.targetType);
                     const isRetrying = isRetryingDelivery(delivery);
 
                     return (
@@ -574,7 +565,7 @@ export function AdminDiscordPostPage({
                                 {'  ·  '}
                                 <button
                                   type="button"
-                                  disabled={retryMutation.isPending}
+                                  disabled={pendingRetries.length > 0}
                                   onClick={() => handleRetry(delivery)}
                                   className="disabled:cursor-not-allowed disabled:opacity-50"
                                 >
@@ -728,10 +719,10 @@ export function AdminDiscordPostPage({
                   </div>
                 )}
 
-                {detail.canRetry && isRetryableTargetType(detail.targetType) && (
+                {isDiscordActionTargetType(detail.targetType) && detail.canRetry && (
                   <button
                     type="button"
-                    disabled={retryMutation.isPending}
+                    disabled={isRetryingDelivery(detail)}
                     onClick={() => handleRetry(detail)}
                     className="w-fit text-[14px] font-medium tracking-[-0.14px] text-[#17627a] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   >

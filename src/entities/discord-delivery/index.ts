@@ -3,12 +3,15 @@ export {
   useDiscordChannelsQuery,
   useDiscordDeliveryDetailQuery,
   useDiscordDeliveryListQuery,
+  usePendingDiscordRetries,
   useRetryDiscordDeliveryMutation,
+  useSendDiscordDeliveryMutation,
 } from './api/useDiscordDeliveryQueries';
 export type {
   FetchDiscordDeliveryListParams,
   RetryableDiscordDeliveryTargetType,
   RetryDiscordDeliveryParams,
+  SendDiscordDeliveryParams,
 } from './api/discordDeliveryApi';
 
 export {

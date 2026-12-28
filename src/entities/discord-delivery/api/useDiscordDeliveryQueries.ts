@@ -1,14 +1,16 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   fetchDiscordChannels,
   fetchDiscordDelivery,
   fetchDiscordDeliveryList,
   retryDiscordDelivery,
+  sendDiscordDelivery,
   type FetchDiscordDeliveryListParams,
   type RetryDiscordDeliveryParams,
+  type SendDiscordDeliveryParams,
 } from './discordDeliveryApi';
 
 export const discordDeliveryKeys = {
@@ -17,6 +19,7 @@ export const discordDeliveryKeys = {
     [...discordDeliveryKeys.all, 'list', params] as const,
   detail: (deliveryId: number) => [...discordDeliveryKeys.all, 'detail', deliveryId] as const,
   channels: () => [...discordDeliveryKeys.all, 'channels'] as const,
+  retry: () => [...discordDeliveryKeys.all, 'retry'] as const,
 };
 
 export function useDiscordDeliveryListQuery(params: FetchDiscordDeliveryListParams = {}) {
@@ -51,7 +54,31 @@ export function useRetryDiscordDeliveryMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: discordDeliveryKeys.retry(),
     mutationFn: (params: RetryDiscordDeliveryParams) => retryDiscordDelivery(params),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: discordDeliveryKeys.all });
+    },
+  });
+}
+
+/**
+ * 진행 중인 재시도 전부. `useMutation`의 `isPending`·`variables`는 그 컴포넌트의 마지막 호출만
+ * 알고 다시 마운트되면 사라지므로, Mutation 캐시에서 읽는다.
+ */
+export function usePendingDiscordRetries() {
+  return useMutationState({
+    filters: { mutationKey: discordDeliveryKeys.retry(), status: 'pending' },
+    select: (mutation) => mutation.state.variables as RetryDiscordDeliveryParams,
+  });
+}
+
+/** 전송 성공 시 목록을 다시 불러온다 — 새로 생긴 Delivery의 status·canRetry를 반영해야 한다. */
+export function useSendDiscordDeliveryMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: SendDiscordDeliveryParams) => sendDiscordDelivery(params),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: discordDeliveryKeys.all });
     },
