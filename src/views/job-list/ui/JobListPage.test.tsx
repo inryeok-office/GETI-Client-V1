@@ -109,6 +109,21 @@ describe('JobListPage', () => {
     expect(lastReplacedParams().get('applyType')).toBe('외부 지원');
   });
 
+  it('필터 드롭다운을 열면 화살표가 위로 회전하고 닫으면 원래대로 돌아온다', () => {
+    render(<JobListPage />);
+
+    const button = screen.getByRole('button', { name: '지원 유형' });
+    const chevron = button.querySelector('svg');
+
+    expect(chevron?.classList.contains('rotate-90')).toBe(true);
+
+    fireEvent.click(button);
+    expect(chevron?.classList.contains('-rotate-90')).toBe(true);
+
+    fireEvent.click(button);
+    expect(chevron?.classList.contains('rotate-90')).toBe(true);
+  });
+
   it('"모집 상태"의 마감 임박을 고르면 PUBLISHED + 마감일 오름차순 정렬로 조회한다', () => {
     render(<JobListPage />);
 

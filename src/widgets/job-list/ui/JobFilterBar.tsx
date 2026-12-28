@@ -193,7 +193,7 @@ export function JobFilterSection({
                     className={
                       isSourceError
                         ? 'text-status-error size-[14px]'
-                        : 'h-[20px] w-[10px] rotate-90 text-[#525252]'
+                        : `h-[20px] w-[10px] text-[#525252] transition-transform ${openFilter === filter.key ? '-rotate-90' : 'rotate-90'}`
                     }
                   />
                 </span>
